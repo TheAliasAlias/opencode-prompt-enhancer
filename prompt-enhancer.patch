@@ -1,146 +1,8 @@
---- a/packages/app/src/composer/model.ts
-+++ b/packages/app/src/composer/model.ts
-@@ -16,6 +16,7 @@
- import { useWorkspaceLocation } from "@/workspaces/location"
- import { useData, useServer } from "@/runtime/server/current"
- import { useServerSDK } from "@/runtime/server/client"
-+import { normalizeAgentList } from "@/runtime/server/global-sync/utils"
- import { readLocalImage } from "@/runtime/server/image"
- import { showToast } from "@/shell/notifications/toast"
- import { formatServerError } from "@/runtime/server/errors"
-@@ -27,7 +28,7 @@
- import { rankSessionTitle } from "./session-match"
- import { useTabs } from "@/shell/tabs/tabs"
- import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
--import { isAttachment } from "./prompt-parts"
-+import { clonePrompt, isAttachment } from "./prompt-parts"
- import { isCommentItem } from "./state"
- import type { PromptHistoryComment } from "./history/entry"
- import { createComposerHistory } from "./history/store"
-@@ -35,6 +36,17 @@
- import { composerSubmitView } from "./machine"
- import { useAttachmentDestination } from "./attachments/destination"
- import { parseClientSlashCommand } from "./client-slash-command"
-+import {
-+  activePromptEnhancerProfile,
-+  buildEnhancementPrompt,
-+  cleanEnhancedText,
-+  isEnhanceableText,
-+  promptEnhancerSettings,
-+  promptEnhancing,
-+  rebuildPrompt,
-+  setPromptEnhancing,
-+} from "./enhance"
-+import { showPromptEnhancePreview } from "./enhance-dialog"
- 
- export type ComposerModel = ComposerEditorModel & {
-   readonly model: ComposerControls["model"]
-@@ -76,8 +88,10 @@
-   // A path attachment's image is read through the server, which can see both local and uploaded paths.
-   const pathImages = new Map<string, Promise<string | undefined>>()
-   const pathImageReads = new AbortController()
-+  let enhancementAbort: AbortController | undefined
-   onCleanup(() => {
-     abort(pathImageReads)
-+    enhancementAbort?.abort()
-     pathImages.forEach((url) => void url.then((value) => value && URL.revokeObjectURL(value)))
-   })
- 
-@@ -346,6 +360,82 @@
- 
-   const submitView = createMemo(() => composerSubmitView(submission.state()))
- 
-+  // Enhances the draft before the normal submit path captures it. The original text, attachments,
-+  // comments, and mentions stay put until the rewrite is ready or the person confirms it.
-+  const enhanceAndSubmit = async (submitOptions?: { alternate?: boolean; first?: boolean }) => {
-+    const send = () => submission.submit(new Event("submit"), submitOptions)
-+    const settings = promptEnhancerSettings()
-+
-+    if (!settings.enabled || mode() !== "normal" || blank() || promptEnhancing()) return send()
-+
-+    const profile = activePromptEnhancerProfile()
-+    const draft = clonePrompt(prompt.current())
-+    const text = draft.map((part) => ("content" in part ? part.content : "")).join("")
-+
-+    if (!isEnhanceableText(text)) return send()
-+
-+    enhancementAbort?.abort()
-+    const controller = new AbortController()
-+    enhancementAbort = controller
-+    setPromptEnhancing(true)
-+
-+    let enhanced: string
-+    try {
-+      const current = adapter.controls().model.selection.current()
-+      const model =
-+        profile.providerID && profile.modelID
-+          ? { providerID: profile.providerID, id: profile.modelID }
-+          : current
-+            ? { providerID: current.provider.id, id: current.id }
-+            : undefined
-+
-+      const agentInfo = profile.agent
-+        ? normalizeAgentList(data.location.agent.list({ directory: sdk().directory }) ?? []).find(
-+            (item) => item.name === profile.agent,
-+          )
-+        : undefined
-+      const agentContext = agentInfo
-+        ? [agentInfo.prompt, agentInfo.description && `Agent purpose: ${agentInfo.description}`]
-+            .filter(Boolean)
-+            .join("\n\n")
-+        : undefined
-+
-+      const result = await serverSDK.api.experimental.generate.text(
-+        {
-+          prompt: buildEnhancementPrompt(text, profile.instructions, agentContext),
-+          model,
-+        },
-+        { signal: controller.signal },
-+      )
-+      enhanced = cleanEnhancedText(result.text)
-+    } catch (error) {
-+      if (!controller.signal.aborted)
-+        showToast({
-+          variant: "error",
-+          title: language.t("ui.promptEnhance.failed.title"),
-+          description: composerErrorMessage(language, error),
-+        })
-+
-+      return
-+    } finally {
-+      if (enhancementAbort === controller) enhancementAbort = undefined
-+      setPromptEnhancing(false)
-+    }
-+
-+    if (!enhanced || enhanced === text.trim()) return send()
-+
-+    if (settings.preview) {
-+      const choice = await showPromptEnhancePreview(dialog, text, enhanced)
-+
-+      if (choice === "cancel") return
-+      if (choice === "original") return send()
-+    }
-+
-+    prompt.set(rebuildPrompt(draft, enhanced))
-+
-+    return send()
-+  }
-+
-   const controller = createComposerEditor({
-     store: prompt.store,
-     history: {
-@@ -567,7 +657,7 @@
-             return
-           }
- 
--          void submission.submit(new Event("submit"), submitOptions)
-+          void enhanceAndSubmit(submitOptions)
-         },
-         onStop: () => void submission.stop(),
-       },
+diff --git a/packages/app/src/composer/editor/editor.tsx b/packages/app/src/composer/editor/editor.tsx
+index 45fc69a2..c2e3675f 100644
 --- a/packages/app/src/composer/editor/editor.tsx
 +++ b/packages/app/src/composer/editor/editor.tsx
-@@ -59,6 +59,7 @@
+@@ -59,6 +59,7 @@ import {
  } from "./machine"
  import { composerHistoryPreviewHeight, composerPopoverActiveID, isComposerPopoverOpen } from "../suggestions/machine"
  import { QuoteCommentEditor } from "./quote-comment"
@@ -148,7 +10,7 @@
  import { selectQuoteCommentView, type QuoteCommentController } from "../quote-comment-machine"
  import "../attachments/attachments.css"
  import "./editor.css"
-@@ -513,6 +514,7 @@
+@@ -543,6 +544,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
            <Show when={!touch()}>
              <div data-slot="composer-actions" class="flex shrink-0 items-center">
                <Show when={mode() === "normal"}>
@@ -156,319 +18,80 @@
                  <ComposerEditorAlternateDelivery
                    controller={props.controller}
                    keybind={props.alternateKeybind ?? ["Mod", "Enter"]}
---- a/packages/ui/src/i18n/en.ts
-+++ b/packages/ui/src/i18n/en.ts
-@@ -251,6 +251,34 @@
-   "ui.promptInput.queue": "Queue",
-   "ui.promptInput.steerHint": "Send without interrupting",
- 
-+  "ui.promptEnhance.enable": "Enhance",
-+  "ui.promptEnhance.enable.tooltip": "Rewrite your prompt with a model before sending",
-+  "ui.promptEnhance.preview": "Preview",
-+  "ui.promptEnhance.preview.tooltip": "Review the rewritten prompt before it is sent",
-+  "ui.promptEnhance.settings": "Prompt enhancement settings",
-+  "ui.promptEnhance.title": "Prompt enhancement",
-+  "ui.promptEnhance.profile": "Profile",
-+  "ui.promptEnhance.profile.name": "Profile name",
-+  "ui.promptEnhance.profile.new": "New",
-+  "ui.promptEnhance.profile.duplicate": "Duplicate",
-+  "ui.promptEnhance.profile.delete": "Delete",
-+  "ui.promptEnhance.agent": "Agent",
-+  "ui.promptEnhance.agent.none": "No agent",
-+  "ui.promptEnhance.model": "Model",
-+  "ui.promptEnhance.model.current": "Current composer model",
-+  "ui.promptEnhance.model.search": "Search models…",
-+  "ui.promptEnhance.model.empty": "No models found",
-+  "ui.promptEnhance.instructions": "Enhancement instructions",
-+  "ui.promptEnhance.reset": "Restore defaults",
-+  "ui.promptEnhance.enhancing": "Enhancing…",
-+  "ui.promptEnhance.failed.title": "Prompt enhancement failed",
-+  "ui.promptEnhance.preview.title": "Preview enhanced prompt",
-+  "ui.promptEnhance.preview.description": "This is what will be sent. Attachments and references are kept.",
-+  "ui.promptEnhance.preview.original": "Original",
-+  "ui.promptEnhance.preview.enhanced": "Enhanced",
-+  "ui.promptEnhance.preview.sendOriginal": "Send original",
-+  "ui.promptEnhance.preview.sendEnhanced": "Send enhanced",
-+
-   "ui.tabs.close": "Close tab",
- 
-   "ui.redirectPaste.label": "Redirect URL",
+diff --git a/packages/app/src/composer/editor/enhance-controls.tsx b/packages/app/src/composer/editor/enhance-controls.tsx
+new file mode 100644
+index 00000000..67887146
 --- /dev/null
-+++ b/packages/app/src/composer/enhance.ts
-@@ -0,0 +1,273 @@
-+import { createSignal } from "solid-js"
-+import { isAttachment } from "./prompt-parts"
-+import type { Prompt } from "./state"
-+
-+/** One reusable enhancer configuration: a model, an optional agent, and its instructions. */
-+export type PromptEnhancerProfile = {
-+  id: string
-+  name: string
-+  /** An OpenCode agent whose system prompt is added as context. */
-+  agent?: string
-+  /** Explicit model for enhancement. When absent the composer model is used. */
-+  providerID?: string
-+  modelID?: string
-+  /** How the model should rewrite a prompt. */
-+  instructions: string
-+}
++++ b/packages/app/src/composer/editor/enhance-controls.tsx
+@@ -0,0 +1,65 @@
++import { Show } from "solid-js"
++import { Checkbox } from "@opencode/ui/checkbox"
++import { Icon } from "@opencode/ui/icon"
++import { IconButton } from "@opencode/ui/icon-button"
++import { Loader } from "@opencode/ui/loader"
++import { Tooltip } from "@opencode/ui/tooltip"
++import { useI18n } from "@opencode/ui/context/i18n"
++import { useDialog } from "@opencode/ui/context/dialog"
++import { DialogPromptEnhanceSettings } from "../enhance-dialog"
++import { promptEnhancerSettings, promptEnhancing, updatePromptEnhancerSettings } from "../enhance"
 +
 +/**
-+ * Settings for the prompt enhancer. They live in the renderer's local storage so they survive
-+ * reloads without needing a server config round trip; the enhancer is a client-side convenience,
-+ * not a project or session setting.
++ * The two ticks and the settings cog at the right of the composer toolbar. Enhance turns a
++ * rewrite on for the next send; Preview holds that rewrite for review first.
 + */
-+export type PromptEnhancerSettings = {
-+  enabled: boolean
-+  /** Show the rewritten prompt for review before it is sent. */
-+  preview: boolean
-+  activeProfileID: string
-+  profiles: PromptEnhancerProfile[]
-+}
++export function ComposerEnhanceControls() {
++  const i18n = useI18n()
++  const dialog = useDialog()
++  const settings = promptEnhancerSettings
 +
-+export const DEFAULT_ENHANCER_INSTRUCTIONS = `Rewrite the prompt for a coding assistant so it is clear, specific, and easy to act on.
-+
-+Return only the rewritten prompt. Do not add a preface, labels, quotes, or a code fence.
-+
-+Rules:
-+- Preserve the author's intent, language, and every concrete requirement.
-+- Remove filler, repetition, and vague phrasing. Do not invent requirements, files, or facts.
-+- Make the goal, relevant context, constraints, and expected outcome explicit.
-+- If the request is ambiguous, state a reasonable assumption briefly instead of asking a question.
-+- Keep code, commands, paths, URLs, and @mentions exactly as written.`
-+
-+const STORAGE_KEY = "opencode.prompt-enhancer.v1"
-+
-+const DEFAULT_PROFILE_ID = "default"
-+
-+function defaultProfile(): PromptEnhancerProfile {
-+  return { id: DEFAULT_PROFILE_ID, name: "Default", instructions: DEFAULT_ENHANCER_INSTRUCTIONS }
-+}
-+
-+function defaults(): PromptEnhancerSettings {
-+  return { enabled: false, preview: true, activeProfileID: DEFAULT_PROFILE_ID, profiles: [defaultProfile()] }
-+}
-+
-+function cloneSettings(value: PromptEnhancerSettings): PromptEnhancerSettings {
-+  return { ...value, profiles: value.profiles.map((profile) => ({ ...profile })) }
-+}
-+
-+function profileID(value: unknown, fallback: string) {
-+  return typeof value === "string" && value.trim() ? value : fallback
-+}
-+
-+function readProfile(value: unknown, index: number): PromptEnhancerProfile | undefined {
-+  if (!value || typeof value !== "object") return
-+
-+  // SAFETY: the stored value is our own JSON; each field is checked before use so older or
-+  // hand-edited values cannot break the composer.
-+  const profile = value as Record<string, unknown>
-+
-+  return {
-+    id: profileID(profile.id, `profile-${index + 1}`),
-+    name:
-+      typeof profile.name === "string" && profile.name.trim()
-+        ? profile.name
-+        : index === 0
-+          ? "Default"
-+          : `Profile ${index + 1}`,
-+    agent: typeof profile.agent === "string" && profile.agent ? profile.agent : undefined,
-+    providerID: typeof profile.providerID === "string" ? profile.providerID : undefined,
-+    modelID: typeof profile.modelID === "string" ? profile.modelID : undefined,
-+    instructions:
-+      typeof profile.instructions === "string" && profile.instructions.trim()
-+        ? profile.instructions
-+        : DEFAULT_ENHANCER_INSTRUCTIONS,
-+  }
-+}
-+
-+function readSettings(): PromptEnhancerSettings {
-+  if (typeof localStorage === "undefined") return defaults()
-+
-+  try {
-+    const raw = localStorage.getItem(STORAGE_KEY)
-+
-+    if (!raw) return defaults()
-+
-+    // SAFETY: the stored value is our own JSON; every field is validated below.
-+    const stored = JSON.parse(raw) as Record<string, unknown>
-+
-+    const profiles = Array.isArray(stored.profiles)
-+      ? stored.profiles.map(readProfile).filter((profile): profile is PromptEnhancerProfile => !!profile)
-+      : []
-+
-+    // v1 stored a single model and instruction set at the top level.
-+    if (!profiles.length) {
-+      const migrated = readProfile(
-+        {
-+          id: DEFAULT_PROFILE_ID,
-+          name: "Default",
-+          providerID: stored.providerID,
-+          modelID: stored.modelID,
-+          instructions: stored.instructions,
-+        },
-+        0,
-+      )
-+
-+      if (migrated) profiles.push(migrated)
-+    }
-+
-+    if (!profiles.length) return defaults()
-+
-+    const seen = new Set<string>()
-+    profiles.forEach((profile, index) => {
-+      if (seen.has(profile.id)) profile.id = `${profile.id}-${index + 1}`
-+      seen.add(profile.id)
-+    })
-+
-+    const active = profiles.find((profile) => profile.id === stored.activeProfileID)
-+
-+    return {
-+      enabled: typeof stored.enabled === "boolean" ? stored.enabled : defaults().enabled,
-+      preview: typeof stored.preview === "boolean" ? stored.preview : defaults().preview,
-+      activeProfileID: active?.id ?? profiles[0]!.id,
-+      profiles,
-+    }
-+  } catch {
-+    return defaults()
-+  }
-+}
-+
-+const [settings, setSettings] = createSignal<PromptEnhancerSettings>(readSettings())
-+
-+function persist(next: PromptEnhancerSettings) {
-+  const value = cloneSettings(next)
-+  setSettings(value)
-+
-+  try {
-+    if (typeof localStorage !== "undefined") localStorage.setItem(STORAGE_KEY, JSON.stringify(value))
-+  } catch {
-+    // A failed write only loses the preference on the next launch; the open window keeps it.
-+  }
-+}
-+
-+export function promptEnhancerSettings() {
-+  return settings()
-+}
-+
-+export function activePromptEnhancerProfile(): PromptEnhancerProfile {
-+  const current = settings()
++  const openSettings = () => void dialog.show(() => <DialogPromptEnhanceSettings />)
 +
 +  return (
-+    current.profiles.find((profile) => profile.id === current.activeProfileID) ??
-+    current.profiles[0] ??
-+    defaultProfile()
++    <div data-slot="composer-enhance" class="me-2 flex shrink-0 items-center gap-2">
++      <Show when={promptEnhancing()}>
++        <span
++          class="flex items-center gap-1.5 text-[11px] font-[440] leading-4 tracking-[0.05px] text-v2-text-text-muted"
++          aria-live="polite"
++        >
++          <Loader class="size-3" />
++          <span class="hidden lg:inline">{i18n.t("ui.promptEnhance.enhancing")}</span>
++        </span>
++      </Show>
++      <Tooltip placement="top" value={i18n.t("ui.promptEnhance.enable.tooltip")}>
++        <Checkbox
++          appearance="compact"
++          checked={settings().enabled}
++          onChange={(checked) => updatePromptEnhancerSettings({ enabled: checked })}
++          class="[&_[data-slot=checkbox-v2-label]]:text-[11px] [&_[data-slot=checkbox-v2-label]]:leading-4 [&_[data-slot=checkbox-v2-label]]:whitespace-nowrap"
++        >
++          {i18n.t("ui.promptEnhance.enable")}
++        </Checkbox>
++      </Tooltip>
++      <Tooltip placement="top" value={i18n.t("ui.promptEnhance.preview.tooltip")}>
++        <Checkbox
++          appearance="compact"
++          checked={settings().preview}
++          onChange={(checked) => updatePromptEnhancerSettings({ preview: checked })}
++          class="[&_[data-slot=checkbox-v2-label]]:text-[11px] [&_[data-slot=checkbox-v2-label]]:leading-4 [&_[data-slot=checkbox-v2-label]]:whitespace-nowrap"
++        >
++          {i18n.t("ui.promptEnhance.preview")}
++        </Checkbox>
++      </Tooltip>
++      <Tooltip placement="top" value={i18n.t("ui.promptEnhance.settings")}>
++        <IconButton
++          size="small"
++          variant="ghost-muted"
++          aria-label={i18n.t("ui.promptEnhance.settings")}
++          onClick={openSettings}
++          icon={<Icon name="settings-gear" size="small" />}
++        />
++      </Tooltip>
++    </div>
 +  )
 +}
-+
-+export function updatePromptEnhancerSettings(patch: Partial<PromptEnhancerSettings>) {
-+  persist({ ...settings(), ...patch })
-+}
-+
-+export function defaultPromptEnhancerSettings(): PromptEnhancerSettings {
-+  return cloneSettings(defaults())
-+}
-+
-+const [enhancing, setEnhancing] = createSignal(false)
-+
-+/** Mirrors whether a rewrite is in flight, so the composer can show progress and refuse a second send. */
-+export function promptEnhancing() {
-+  return enhancing()
-+}
-+
-+export function setPromptEnhancing(value: boolean) {
-+  setEnhancing(value)
-+}
-+
-+/** Slash commands, shell input, and empty drafts are sent as-is. */
-+export function isEnhanceableText(text: string) {
-+  const trimmed = text.trim()
-+
-+  return trimmed.length > 0 && !trimmed.startsWith("/")
-+}
-+
-+export function buildEnhancementPrompt(
-+  text: string,
-+  instructions = DEFAULT_ENHANCER_INSTRUCTIONS,
-+  agentContext?: string,
-+) {
-+  const agent = agentContext?.trim()
-+
-+  return `${agent ? `${agent}\n\n` : ""}${instructions}
-+
-+Original prompt:
-+"""
-+${text}
-+"""`
-+}
-+
-+/** Models occasionally wrap a rewrite in a fence or quotes despite the instruction. */
-+export function cleanEnhancedText(raw: string) {
-+  let text = raw.trim()
-+
-+  const fenced = text.match(/^```(?:[^\n]*)\n([\s\S]*?)\n?```$/)
-+
-+  if (fenced) text = (fenced[1] ?? text).trim()
-+
-+  if (
-+    text.length >= 2 &&
-+    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) &&
-+    !text.slice(1, -1).includes(text[0])
-+  )
-+    text = text.slice(1, -1).trim()
-+
-+  return text
-+}
-+
-+type MentionPart = Exclude<Prompt[number], { type: "text" }>
-+
-+function isMention(part: Prompt[number]): part is Extract<MentionPart, { content: string }> {
-+  return !isAttachment(part) && part.type !== "text"
-+}
-+
-+/**
-+ * Rebuilds a prompt around a rewritten body while keeping its attachments and references.
-+ * Mentions that disappeared from the rewrite are appended, so a referenced file or skill is
-+ * still attached to the sent request.
-+ */
-+export function rebuildPrompt(prompt: Prompt, enhanced: string): Prompt {
-+  let text = enhanced.trim()
-+  const mentions = prompt.filter(isMention)
-+
-+  let cursor = 0
-+  const placed = mentions.map((part) => {
-+    let start = text.indexOf(part.content, cursor)
-+
-+    if (start < 0) start = text.indexOf(part.content)
-+
-+    if (start < 0) {
-+      text += `${text.length ? " " : ""}${part.content}`
-+      start = text.length - part.content.length
-+    }
-+
-+    cursor = start + part.content.length
-+
-+    return { part, start }
-+  })
-+
-+  const parts: Prompt = []
-+  let position = 0
-+
-+  for (const { part, start } of placed.toSorted((a, b) => a.start - b.start)) {
-+    if (start > position) {
-+      parts.push({ type: "text", content: text.slice(position, start), start: position, end: start })
-+    }
-+
-+    parts.push({ ...part, start, end: start + part.content.length })
-+    position = start + part.content.length
-+  }
-+
-+  if (position < text.length) {
-+    parts.push({ type: "text", content: text.slice(position), start: position, end: text.length })
-+  }
-+
-+  return [...parts, ...prompt.filter(isAttachment)]
-+}
+diff --git a/packages/app/src/composer/enhance-dialog.tsx b/packages/app/src/composer/enhance-dialog.tsx
+new file mode 100644
+index 00000000..9a2c56ed
 --- /dev/null
 +++ b/packages/app/src/composer/enhance-dialog.tsx
 @@ -0,0 +1,461 @@
@@ -933,74 +556,9 @@
 +    </Dialog>
 +  )
 +}
---- /dev/null
-+++ b/packages/app/src/composer/editor/enhance-controls.tsx
-@@ -0,0 +1,65 @@
-+import { Show } from "solid-js"
-+import { Checkbox } from "@opencode/ui/checkbox"
-+import { Icon } from "@opencode/ui/icon"
-+import { IconButton } from "@opencode/ui/icon-button"
-+import { Loader } from "@opencode/ui/loader"
-+import { Tooltip } from "@opencode/ui/tooltip"
-+import { useI18n } from "@opencode/ui/context/i18n"
-+import { useDialog } from "@opencode/ui/context/dialog"
-+import { DialogPromptEnhanceSettings } from "../enhance-dialog"
-+import { promptEnhancerSettings, promptEnhancing, updatePromptEnhancerSettings } from "../enhance"
-+
-+/**
-+ * The two ticks and the settings cog at the right of the composer toolbar. Enhance turns a
-+ * rewrite on for the next send; Preview holds that rewrite for review first.
-+ */
-+export function ComposerEnhanceControls() {
-+  const i18n = useI18n()
-+  const dialog = useDialog()
-+  const settings = promptEnhancerSettings
-+
-+  const openSettings = () => void dialog.show(() => <DialogPromptEnhanceSettings />)
-+
-+  return (
-+    <div data-slot="composer-enhance" class="me-2 flex shrink-0 items-center gap-2">
-+      <Show when={promptEnhancing()}>
-+        <span
-+          class="flex items-center gap-1.5 text-[11px] font-[440] leading-4 tracking-[0.05px] text-v2-text-text-muted"
-+          aria-live="polite"
-+        >
-+          <Loader class="size-3" />
-+          <span class="hidden lg:inline">{i18n.t("ui.promptEnhance.enhancing")}</span>
-+        </span>
-+      </Show>
-+      <Tooltip placement="top" value={i18n.t("ui.promptEnhance.enable.tooltip")}>
-+        <Checkbox
-+          appearance="compact"
-+          checked={settings().enabled}
-+          onChange={(checked) => updatePromptEnhancerSettings({ enabled: checked })}
-+          class="[&_[data-slot=checkbox-v2-label]]:text-[11px] [&_[data-slot=checkbox-v2-label]]:leading-4 [&_[data-slot=checkbox-v2-label]]:whitespace-nowrap"
-+        >
-+          {i18n.t("ui.promptEnhance.enable")}
-+        </Checkbox>
-+      </Tooltip>
-+      <Tooltip placement="top" value={i18n.t("ui.promptEnhance.preview.tooltip")}>
-+        <Checkbox
-+          appearance="compact"
-+          checked={settings().preview}
-+          onChange={(checked) => updatePromptEnhancerSettings({ preview: checked })}
-+          class="[&_[data-slot=checkbox-v2-label]]:text-[11px] [&_[data-slot=checkbox-v2-label]]:leading-4 [&_[data-slot=checkbox-v2-label]]:whitespace-nowrap"
-+        >
-+          {i18n.t("ui.promptEnhance.preview")}
-+        </Checkbox>
-+      </Tooltip>
-+      <Tooltip placement="top" value={i18n.t("ui.promptEnhance.settings")}>
-+        <IconButton
-+          size="small"
-+          variant="ghost-muted"
-+          aria-label={i18n.t("ui.promptEnhance.settings")}
-+          onClick={openSettings}
-+          icon={<Icon name="settings-gear" size="small" />}
-+        />
-+      </Tooltip>
-+    </div>
-+  )
-+}
+diff --git a/packages/app/src/composer/enhance.test.ts b/packages/app/src/composer/enhance.test.ts
+new file mode 100644
+index 00000000..96fd5cb7
 --- /dev/null
 +++ b/packages/app/src/composer/enhance.test.ts
 @@ -0,0 +1,70 @@
@@ -1074,3 +632,463 @@
 +  expect(text).toBe("Review the change @src/app.ts")
 +  expect(rebuilt.find((part) => part.type === "file")).toMatchObject({ start: 18, end: 29 })
 +})
+diff --git a/packages/app/src/composer/enhance.ts b/packages/app/src/composer/enhance.ts
+new file mode 100644
+index 00000000..ac71c888
+--- /dev/null
++++ b/packages/app/src/composer/enhance.ts
+@@ -0,0 +1,273 @@
++import { createSignal } from "solid-js"
++import { isAttachment } from "./prompt-parts"
++import type { Prompt } from "./state"
++
++/** One reusable enhancer configuration: a model, an optional agent, and its instructions. */
++export type PromptEnhancerProfile = {
++  id: string
++  name: string
++  /** An OpenCode agent whose system prompt is added as context. */
++  agent?: string
++  /** Explicit model for enhancement. When absent the composer model is used. */
++  providerID?: string
++  modelID?: string
++  /** How the model should rewrite a prompt. */
++  instructions: string
++}
++
++/**
++ * Settings for the prompt enhancer. They live in the renderer's local storage so they survive
++ * reloads without needing a server config round trip; the enhancer is a client-side convenience,
++ * not a project or session setting.
++ */
++export type PromptEnhancerSettings = {
++  enabled: boolean
++  /** Show the rewritten prompt for review before it is sent. */
++  preview: boolean
++  activeProfileID: string
++  profiles: PromptEnhancerProfile[]
++}
++
++export const DEFAULT_ENHANCER_INSTRUCTIONS = `Rewrite the prompt for a coding assistant so it is clear, specific, and easy to act on.
++
++Return only the rewritten prompt. Do not add a preface, labels, quotes, or a code fence.
++
++Rules:
++- Preserve the author's intent, language, and every concrete requirement.
++- Remove filler, repetition, and vague phrasing. Do not invent requirements, files, or facts.
++- Make the goal, relevant context, constraints, and expected outcome explicit.
++- If the request is ambiguous, state a reasonable assumption briefly instead of asking a question.
++- Keep code, commands, paths, URLs, and @mentions exactly as written.`
++
++const STORAGE_KEY = "opencode.prompt-enhancer.v1"
++
++const DEFAULT_PROFILE_ID = "default"
++
++function defaultProfile(): PromptEnhancerProfile {
++  return { id: DEFAULT_PROFILE_ID, name: "Default", instructions: DEFAULT_ENHANCER_INSTRUCTIONS }
++}
++
++function defaults(): PromptEnhancerSettings {
++  return { enabled: false, preview: true, activeProfileID: DEFAULT_PROFILE_ID, profiles: [defaultProfile()] }
++}
++
++function cloneSettings(value: PromptEnhancerSettings): PromptEnhancerSettings {
++  return { ...value, profiles: value.profiles.map((profile) => ({ ...profile })) }
++}
++
++function profileID(value: unknown, fallback: string) {
++  return typeof value === "string" && value.trim() ? value : fallback
++}
++
++function readProfile(value: unknown, index: number): PromptEnhancerProfile | undefined {
++  if (!value || typeof value !== "object") return
++
++  // SAFETY: the stored value is our own JSON; each field is checked before use so older or
++  // hand-edited values cannot break the composer.
++  const profile = value as Record<string, unknown>
++
++  return {
++    id: profileID(profile.id, `profile-${index + 1}`),
++    name:
++      typeof profile.name === "string" && profile.name.trim()
++        ? profile.name
++        : index === 0
++          ? "Default"
++          : `Profile ${index + 1}`,
++    agent: typeof profile.agent === "string" && profile.agent ? profile.agent : undefined,
++    providerID: typeof profile.providerID === "string" ? profile.providerID : undefined,
++    modelID: typeof profile.modelID === "string" ? profile.modelID : undefined,
++    instructions:
++      typeof profile.instructions === "string" && profile.instructions.trim()
++        ? profile.instructions
++        : DEFAULT_ENHANCER_INSTRUCTIONS,
++  }
++}
++
++function readSettings(): PromptEnhancerSettings {
++  if (typeof localStorage === "undefined") return defaults()
++
++  try {
++    const raw = localStorage.getItem(STORAGE_KEY)
++
++    if (!raw) return defaults()
++
++    // SAFETY: the stored value is our own JSON; every field is validated below.
++    const stored = JSON.parse(raw) as Record<string, unknown>
++
++    const profiles = Array.isArray(stored.profiles)
++      ? stored.profiles.map(readProfile).filter((profile): profile is PromptEnhancerProfile => !!profile)
++      : []
++
++    // v1 stored a single model and instruction set at the top level.
++    if (!profiles.length) {
++      const migrated = readProfile(
++        {
++          id: DEFAULT_PROFILE_ID,
++          name: "Default",
++          providerID: stored.providerID,
++          modelID: stored.modelID,
++          instructions: stored.instructions,
++        },
++        0,
++      )
++
++      if (migrated) profiles.push(migrated)
++    }
++
++    if (!profiles.length) return defaults()
++
++    const seen = new Set<string>()
++    profiles.forEach((profile, index) => {
++      if (seen.has(profile.id)) profile.id = `${profile.id}-${index + 1}`
++      seen.add(profile.id)
++    })
++
++    const active = profiles.find((profile) => profile.id === stored.activeProfileID)
++
++    return {
++      enabled: typeof stored.enabled === "boolean" ? stored.enabled : defaults().enabled,
++      preview: typeof stored.preview === "boolean" ? stored.preview : defaults().preview,
++      activeProfileID: active?.id ?? profiles[0]!.id,
++      profiles,
++    }
++  } catch {
++    return defaults()
++  }
++}
++
++const [settings, setSettings] = createSignal<PromptEnhancerSettings>(readSettings())
++
++function persist(next: PromptEnhancerSettings) {
++  const value = cloneSettings(next)
++  setSettings(value)
++
++  try {
++    if (typeof localStorage !== "undefined") localStorage.setItem(STORAGE_KEY, JSON.stringify(value))
++  } catch {
++    // A failed write only loses the preference on the next launch; the open window keeps it.
++  }
++}
++
++export function promptEnhancerSettings() {
++  return settings()
++}
++
++export function activePromptEnhancerProfile(): PromptEnhancerProfile {
++  const current = settings()
++
++  return (
++    current.profiles.find((profile) => profile.id === current.activeProfileID) ??
++    current.profiles[0] ??
++    defaultProfile()
++  )
++}
++
++export function updatePromptEnhancerSettings(patch: Partial<PromptEnhancerSettings>) {
++  persist({ ...settings(), ...patch })
++}
++
++export function defaultPromptEnhancerSettings(): PromptEnhancerSettings {
++  return cloneSettings(defaults())
++}
++
++const [enhancing, setEnhancing] = createSignal(false)
++
++/** Mirrors whether a rewrite is in flight, so the composer can show progress and refuse a second send. */
++export function promptEnhancing() {
++  return enhancing()
++}
++
++export function setPromptEnhancing(value: boolean) {
++  setEnhancing(value)
++}
++
++/** Slash commands, shell input, and empty drafts are sent as-is. */
++export function isEnhanceableText(text: string) {
++  const trimmed = text.trim()
++
++  return trimmed.length > 0 && !trimmed.startsWith("/")
++}
++
++export function buildEnhancementPrompt(
++  text: string,
++  instructions = DEFAULT_ENHANCER_INSTRUCTIONS,
++  agentContext?: string,
++) {
++  const agent = agentContext?.trim()
++
++  return `${agent ? `${agent}\n\n` : ""}${instructions}
++
++Original prompt:
++"""
++${text}
++"""`
++}
++
++/** Models occasionally wrap a rewrite in a fence or quotes despite the instruction. */
++export function cleanEnhancedText(raw: string) {
++  let text = raw.trim()
++
++  const fenced = text.match(/^```(?:[^\n]*)\n([\s\S]*?)\n?```$/)
++
++  if (fenced) text = (fenced[1] ?? text).trim()
++
++  if (
++    text.length >= 2 &&
++    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) &&
++    !text.slice(1, -1).includes(text[0])
++  )
++    text = text.slice(1, -1).trim()
++
++  return text
++}
++
++type MentionPart = Exclude<Prompt[number], { type: "text" }>
++
++function isMention(part: Prompt[number]): part is Extract<MentionPart, { content: string }> {
++  return !isAttachment(part) && part.type !== "text"
++}
++
++/**
++ * Rebuilds a prompt around a rewritten body while keeping its attachments and references.
++ * Mentions that disappeared from the rewrite are appended, so a referenced file or skill is
++ * still attached to the sent request.
++ */
++export function rebuildPrompt(prompt: Prompt, enhanced: string): Prompt {
++  let text = enhanced.trim()
++  const mentions = prompt.filter(isMention)
++
++  let cursor = 0
++  const placed = mentions.map((part) => {
++    let start = text.indexOf(part.content, cursor)
++
++    if (start < 0) start = text.indexOf(part.content)
++
++    if (start < 0) {
++      text += `${text.length ? " " : ""}${part.content}`
++      start = text.length - part.content.length
++    }
++
++    cursor = start + part.content.length
++
++    return { part, start }
++  })
++
++  const parts: Prompt = []
++  let position = 0
++
++  for (const { part, start } of placed.toSorted((a, b) => a.start - b.start)) {
++    if (start > position) {
++      parts.push({ type: "text", content: text.slice(position, start), start: position, end: start })
++    }
++
++    parts.push({ ...part, start, end: start + part.content.length })
++    position = start + part.content.length
++  }
++
++  if (position < text.length) {
++    parts.push({ type: "text", content: text.slice(position), start: position, end: text.length })
++  }
++
++  return [...parts, ...prompt.filter(isAttachment)]
++}
+diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
+index b6945305..e7a2ff80 100644
+--- a/packages/app/src/composer/model.ts
++++ b/packages/app/src/composer/model.ts
+@@ -17,6 +17,7 @@ import { usePlatform } from "@/runtime/platform/platform"
+ import { useWorkspaceLocation } from "@/workspaces/location"
+ import { useData, useServer } from "@/runtime/server/current"
+ import { useServerSDK } from "@/runtime/server/client"
++import { normalizeAgentList } from "@/runtime/server/global-sync/utils"
+ import { readLocalImage } from "@/runtime/server/image"
+ import { showToast } from "@/shell/notifications/toast"
+ import { formatServerError } from "@/runtime/server/errors"
+@@ -28,7 +29,7 @@ import { createKnownServerSessions, createServerSessionEntries } from "@/shell/c
+ import { rankSessionTitle } from "./session-match"
+ import { useTabs } from "@/shell/tabs/tabs"
+ import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
+-import { isAttachment } from "./prompt-parts"
++import { clonePrompt, isAttachment } from "./prompt-parts"
+ import { isCommentItem } from "./state"
+ import type { PromptHistoryComment } from "./history/entry"
+ import { createComposerHistory } from "./history/store"
+@@ -37,6 +38,17 @@ import { composerSubmitView } from "./machine"
+ import { isComposerPopoverOpen } from "./suggestions/machine"
+ import { useAttachmentDestination } from "./attachments/destination"
+ import { parseClientSlashCommand } from "./client-slash-command"
++import {
++  activePromptEnhancerProfile,
++  buildEnhancementPrompt,
++  cleanEnhancedText,
++  isEnhanceableText,
++  promptEnhancerSettings,
++  promptEnhancing,
++  rebuildPrompt,
++  setPromptEnhancing,
++} from "./enhance"
++import { showPromptEnhancePreview } from "./enhance-dialog"
+ 
+ export type ComposerModel = ComposerEditorModel & {
+   readonly model: ComposerControls["model"]
+@@ -80,8 +92,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+   // A path attachment's image is read through the server, which can see both local and uploaded paths.
+   const pathImages = new Map<string, Promise<string | undefined>>()
+   const pathImageReads = new AbortController()
++  let enhancementAbort: AbortController | undefined
+   onCleanup(() => {
+     abort(pathImageReads)
++    enhancementAbort?.abort()
+     pathImages.forEach((url) => void url.then((value) => value && URL.revokeObjectURL(value)))
+   })
+ 
+@@ -355,6 +369,82 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+   const commentSendable = () =>
+     available() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
+ 
++  // Enhances the draft before the normal submit path captures it. The original text, attachments,
++  // comments, and mentions stay put until the rewrite is ready or the person confirms it.
++  const enhanceAndSubmit = async (submitOptions?: { alternate?: boolean; first?: boolean }) => {
++    const send = () => submission.submit(new Event("submit"), submitOptions)
++    const settings = promptEnhancerSettings()
++
++    if (!settings.enabled || mode() !== "normal" || blank() || promptEnhancing()) return send()
++
++    const profile = activePromptEnhancerProfile()
++    const draft = clonePrompt(prompt.current())
++    const text = draft.map((part) => ("content" in part ? part.content : "")).join("")
++
++    if (!isEnhanceableText(text)) return send()
++
++    enhancementAbort?.abort()
++    const controller = new AbortController()
++    enhancementAbort = controller
++    setPromptEnhancing(true)
++
++    let enhanced: string
++    try {
++      const current = adapter.controls().model.selection.current()
++      const model =
++        profile.providerID && profile.modelID
++          ? { providerID: profile.providerID, id: profile.modelID }
++          : current
++            ? { providerID: current.provider.id, id: current.id }
++            : undefined
++
++      const agentInfo = profile.agent
++        ? normalizeAgentList(data.location.agent.list({ directory: sdk().directory }) ?? []).find(
++            (item) => item.name === profile.agent,
++          )
++        : undefined
++      const agentContext = agentInfo
++        ? [agentInfo.prompt, agentInfo.description && `Agent purpose: ${agentInfo.description}`]
++            .filter(Boolean)
++            .join("\n\n")
++        : undefined
++
++      const result = await serverSDK.api.experimental.generate.text(
++        {
++          prompt: buildEnhancementPrompt(text, profile.instructions, agentContext),
++          model,
++        },
++        { signal: controller.signal },
++      )
++      enhanced = cleanEnhancedText(result.text)
++    } catch (error) {
++      if (!controller.signal.aborted)
++        showToast({
++          variant: "error",
++          title: language.t("ui.promptEnhance.failed.title"),
++          description: composerErrorMessage(language, error),
++        })
++
++      return
++    } finally {
++      if (enhancementAbort === controller) enhancementAbort = undefined
++      setPromptEnhancing(false)
++    }
++
++    if (!enhanced || enhanced === text.trim()) return send()
++
++    if (settings.preview) {
++      const choice = await showPromptEnhancePreview(dialog, text, enhanced)
++
++      if (choice === "cancel") return
++      if (choice === "original") return send()
++    }
++
++    prompt.set(rebuildPrompt(draft, enhanced))
++
++    return send()
++  }
++
+   const controller = createComposerEditor({
+     store: prompt.store,
+     history: {
+@@ -595,7 +685,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+             return
+           }
+ 
+-          void submission.submit(new Event("submit"), submitOptions)
++          void enhanceAndSubmit(submitOptions)
+         },
+         onStop: () => void submission.stop(),
+       },
+diff --git a/packages/ui/src/i18n/en.ts b/packages/ui/src/i18n/en.ts
+index abf0b1ee..862ac9a1 100644
+--- a/packages/ui/src/i18n/en.ts
++++ b/packages/ui/src/i18n/en.ts
+@@ -256,6 +256,34 @@ const source = {
+   "ui.promptInput.queue": "Queue",
+   "ui.promptInput.steerHint": "Send without interrupting",
+ 
++  "ui.promptEnhance.enable": "Enhance",
++  "ui.promptEnhance.enable.tooltip": "Rewrite your prompt with a model before sending",
++  "ui.promptEnhance.preview": "Preview",
++  "ui.promptEnhance.preview.tooltip": "Review the rewritten prompt before it is sent",
++  "ui.promptEnhance.settings": "Prompt enhancement settings",
++  "ui.promptEnhance.title": "Prompt enhancement",
++  "ui.promptEnhance.profile": "Profile",
++  "ui.promptEnhance.profile.name": "Profile name",
++  "ui.promptEnhance.profile.new": "New",
++  "ui.promptEnhance.profile.duplicate": "Duplicate",
++  "ui.promptEnhance.profile.delete": "Delete",
++  "ui.promptEnhance.agent": "Agent",
++  "ui.promptEnhance.agent.none": "No agent",
++  "ui.promptEnhance.model": "Model",
++  "ui.promptEnhance.model.current": "Current composer model",
++  "ui.promptEnhance.model.search": "Search models…",
++  "ui.promptEnhance.model.empty": "No models found",
++  "ui.promptEnhance.instructions": "Enhancement instructions",
++  "ui.promptEnhance.reset": "Restore defaults",
++  "ui.promptEnhance.enhancing": "Enhancing…",
++  "ui.promptEnhance.failed.title": "Prompt enhancement failed",
++  "ui.promptEnhance.preview.title": "Preview enhanced prompt",
++  "ui.promptEnhance.preview.description": "This is what will be sent. Attachments and references are kept.",
++  "ui.promptEnhance.preview.original": "Original",
++  "ui.promptEnhance.preview.enhanced": "Enhanced",
++  "ui.promptEnhance.preview.sendOriginal": "Send original",
++  "ui.promptEnhance.preview.sendEnhanced": "Send enhanced",
++
+   "ui.tabs.close": "Close tab",
+ 
+   "ui.redirectPaste.label": "Redirect URL",

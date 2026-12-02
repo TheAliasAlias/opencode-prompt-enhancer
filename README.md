@@ -45,7 +45,7 @@ own model, agent context, and instructions.
 
 ## How it works
 
-The patch touches the renderer of OpenCode Desktop 2.3.2:
+The patch touches the renderer of OpenCode Desktop 2.4.3:
 
 | Path | Change |
 |---|---|
@@ -68,19 +68,22 @@ automatically.
 
 ## Install
 
-Tested against OpenCode Desktop **2.3.2**. Apply the patch to the matching source and
+Tested against OpenCode Desktop **2.4.3**. Apply the patch to the matching source and
 build the desktop app:
 
 ```bash
 curl -L -o opencode.tar.gz \
-  https://codeload.github.com/anomalyco/opencode/tar.gz/refs/tags/v2.3.2
+  https://codeload.github.com/anomalyco/opencode/tar.gz/refs/tags/v2.4.3
 mkdir opencode && tar xzf opencode.tar.gz -C opencode --strip-components=1
 cd opencode
 
 git apply /path/to/prompt-enhancer.patch
 bun install --frozen-lockfile
-OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.3.2 bun run --cwd packages/desktop build
+OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.4.3 bun run --cwd packages/desktop build
 ```
+
+The 2.4.3 port typechecks (`bun run --cwd packages/app typecheck`) and its helper tests pass
+(`bun test src/composer/enhance.test.ts`).
 
 ### Installing into an existing packaged app
 
@@ -109,7 +112,7 @@ reapply the patch after an update.
 
 ## Compatibility
 
-This is a patch, not a fork. It is pinned to OpenCode Desktop 2.3.2 because it changes
+This is a patch, not a fork. It is pinned to OpenCode Desktop 2.4.3 because it changes
 renderer internals and relies on the experimental `generate.text` endpoint. A later
 upstream release may need the patch adapted.
 
