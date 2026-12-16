@@ -1,8 +1,8 @@
 diff --git a/packages/app/src/composer/editor/editor.tsx b/packages/app/src/composer/editor/editor.tsx
-index 45fc69a2..c2e3675f 100644
+index 87b2a9ff..0b0f5cd1 100644
 --- a/packages/app/src/composer/editor/editor.tsx
 +++ b/packages/app/src/composer/editor/editor.tsx
-@@ -59,6 +59,7 @@ import {
+@@ -68,6 +68,7 @@ import {
  } from "./machine"
  import { composerHistoryPreviewHeight, composerPopoverActiveID, isComposerPopoverOpen } from "../suggestions/machine"
  import { QuoteCommentEditor } from "./quote-comment"
@@ -10,7 +10,7 @@ index 45fc69a2..c2e3675f 100644
  import { selectQuoteCommentView, type QuoteCommentController } from "../quote-comment-machine"
  import "../attachments/attachments.css"
  import "./editor.css"
-@@ -543,6 +544,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
+@@ -629,6 +630,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
            <Show when={!touch()}>
              <div data-slot="composer-actions" class="flex shrink-0 items-center">
                <Show when={mode() === "normal"}>
@@ -912,7 +912,7 @@ index 00000000..ac71c888
 +  return [...parts, ...prompt.filter(isAttachment)]
 +}
 diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
-index b6945305..e7a2ff80 100644
+index 4e41bff8..dfeb0b0d 100644
 --- a/packages/app/src/composer/model.ts
 +++ b/packages/app/src/composer/model.ts
 @@ -17,6 +17,7 @@ import { usePlatform } from "@/runtime/platform/platform"
@@ -927,15 +927,15 @@ index b6945305..e7a2ff80 100644
  import { rankSessionTitle } from "./session-match"
  import { useTabs } from "@/shell/tabs/tabs"
  import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
--import { isAttachment } from "./prompt-parts"
-+import { clonePrompt, isAttachment } from "./prompt-parts"
- import { isCommentItem } from "./state"
+-import { attachmentMentionLabels, isAttachment } from "./prompt-parts"
++import { attachmentMentionLabels, clonePrompt, isAttachment } from "./prompt-parts"
+ import { isCommentItem, type AttachmentMentionPart } from "./state"
+ import type { ComposerAttachment } from "./types"
  import type { PromptHistoryComment } from "./history/entry"
- import { createComposerHistory } from "./history/store"
-@@ -37,6 +38,17 @@ import { composerSubmitView } from "./machine"
- import { isComposerPopoverOpen } from "./suggestions/machine"
+@@ -39,6 +40,17 @@ import { isComposerPopoverOpen } from "./suggestions/machine"
  import { useAttachmentDestination } from "./attachments/destination"
  import { parseClientSlashCommand } from "./client-slash-command"
+ import { composerSecrets, secretScopeKey } from "@/secrets/composer-secret-state"
 +import {
 +  activePromptEnhancerProfile,
 +  buildEnhancementPrompt,
@@ -948,9 +948,18 @@ index b6945305..e7a2ff80 100644
 +} from "./enhance"
 +import { showPromptEnhancePreview } from "./enhance-dialog"
  
- export type ComposerModel = ComposerEditorModel & {
-   readonly model: ComposerControls["model"]
-@@ -80,8 +92,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+ const NO_ATTACHMENTS: ComposerAttachment[] = []
+ 
+@@ -62,7 +74,7 @@ function sameAttachments(a: readonly ComposerAttachment[], b: readonly ComposerA
+ 
+     return item.type === "path"
+       ? other.type === "path" && item.path === other.path
+-      : other.type === "image" && item.sourcePath === other.sourcePath
++      : other.type === "image" && other.sourcePath === other.sourcePath
+   })
+ }
+ 
+@@ -114,8 +126,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
    // A path attachment's image is read through the server, which can see both local and uploaded paths.
    const pathImages = new Map<string, Promise<string | undefined>>()
    const pathImageReads = new AbortController()
@@ -961,7 +970,7 @@ index b6945305..e7a2ff80 100644
      pathImages.forEach((url) => void url.then((value) => value && URL.revokeObjectURL(value)))
    })
  
-@@ -355,6 +369,82 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -456,6 +470,82 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
    const commentSendable = () =>
      available() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
  
@@ -1044,7 +1053,7 @@ index b6945305..e7a2ff80 100644
    const controller = createComposerEditor({
      store: prompt.store,
      history: {
-@@ -595,7 +685,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -704,7 +794,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
              return
            }
  
@@ -1054,10 +1063,10 @@ index b6945305..e7a2ff80 100644
          onStop: () => void submission.stop(),
        },
 diff --git a/packages/ui/src/i18n/en.ts b/packages/ui/src/i18n/en.ts
-index abf0b1ee..862ac9a1 100644
+index 9de58fdb..d3400841 100644
 --- a/packages/ui/src/i18n/en.ts
 +++ b/packages/ui/src/i18n/en.ts
-@@ -256,6 +256,34 @@ const source = {
+@@ -267,6 +267,34 @@ const source = {
    "ui.promptInput.queue": "Queue",
    "ui.promptInput.steerHint": "Send without interrupting",
  
