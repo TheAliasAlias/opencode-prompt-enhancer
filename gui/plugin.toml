@@ -1,0 +1,33 @@
+#:schema ../plugin.schema.json
+id = "prompt-enhancer"
+name = "Prompt Enhancer"
+version = "0.2.0"
+contract = "1.21"
+description = "Enhance prompts with profiles, preview and a searchable model picker"
+
+capabilities = ["server-write"]
+
+[[stores]]
+name = "settings"
+scope = "global"
+
+[[settings_search]]
+id = "prompt-enhancer-enabled"
+page = "prompt-enhancer"
+title = "Enable prompt enhancer"
+description = "Show the Enhance pill above the composer and allow the Enhance command"
+keywords = "prompt enhance rewrite polish model profile"
+
+[[settings_search]]
+id = "prompt-enhancer-preview"
+page = "prompt-enhancer"
+title = "Preview before replacing"
+description = "Review the rewrite before changing the composer draft"
+keywords = "prompt enhance preview review"
+
+[[settings_search]]
+id = "prompt-enhancer-profile"
+page = "prompt-enhancer"
+title = "Enhancer profiles"
+description = "Profiles for prompt enhancement: model, agent and instructions"
+keywords = "prompt enhance profile agent instructions model"

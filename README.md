@@ -1,125 +1,104 @@
 # Prompt Enhancer for OpenCode Desktop
 
-An unofficial patch that adds prompt enhancement to the OpenCode Desktop composer.
+An unofficial plugin that adds prompt enhancement to the OpenCode Desktop composer.
+It targets the Rune / Psychoscript GUI plugin API in OpenCode Desktop 2.6+.
 
-Write a rough request, tick **Enhance**, and a model rewrites it before it is sent. Tick
-**Preview** to review the rewrite first. Profiles let different kinds of work keep their
-own model, agent context, and instructions.
+Write a rough request, run **Enhance** from the pill above the composer or press
+`Mod+Shift+E`, and a model rewrites the draft before you send it. Preview the
+rewrite first if you prefer. Profiles let different kinds of work keep their own
+model, agent context and instructions.
 
 ![Composer with Enhance, Preview, and settings](screenshots/composer.png)
 
 ## Features
 
-- **Enhance** and **Preview** toggles in the composer toolbar, next to the send button.
-- **Preview dialog** with Enhanced / Original tabs and Send enhanced, Send original,
-  or Cancel.
+- **Enhance pill** above the composer, with quick toggles for **Enhance** and
+  **Preview**, a profile picker, and **Enhance prompt** / settings actions.
+- **Enhance draft** command in the command palette and `Mod+Shift+E` shortcut.
+- **Preview dialog** with Enhanced / Original tabs and Keep original, Cancel or
+  Use enhanced actions.
 - **Profiles** for different uses, each with:
   - a name,
-  - an optional OpenCode agent whose description and system prompt are added as context,
+  - an optional OpenCode agent whose instructions and description are added as
+    context,
   - a model (or the current composer model),
   - its own enhancement instructions.
-- **Searchable model picker** that closes after a selection and shows the saved model
-  on the trigger.
-- **Wide, resizable instructions box.**
-- Attachments, file/skill/session references, and comments are preserved.
-- Slash commands and shell mode are sent unchanged.
+- **Searchable model picker** in the settings page and in each profile.
+- **Settings page** under Settings → Prompt Enhancer, plus a row under
+  Settings → Extensions → Plugins for enabling the enhancer.
+- Slash commands and shell mode are left unchanged.
 - A failed enhancement shows a toast and leaves the draft intact.
-
-## Screenshots
-
-### Profiles and settings
-
-![Prompt enhancement settings](screenshots/settings.png)
-
-### Instructions and toggles
-
-![Instructions and toggles](screenshots/settings-instructions.png)
-
-### Searchable model picker
-
-![Searching the model list](screenshots/model-search.png)
-
-### Preview before sending
-
-![Preview enhanced prompt](screenshots/preview.png)
-
-## How it works
-
-The patch touches the renderer of OpenCode Desktop 2.5.1:
-
-| Path | Change |
-|---|---|
-| `packages/app/src/composer/enhance.ts` | settings/profiles, migration, request helpers, prompt rebuild |
-| `packages/app/src/composer/enhance-dialog.tsx` | profile, agent, searchable model, settings and preview dialogs |
-| `packages/app/src/composer/editor/enhance-controls.tsx` | ticks and cog in the toolbar |
-| `packages/app/src/composer/editor/editor.tsx` | renders the controls |
-| `packages/app/src/composer/model.ts` | enhances the draft before submit |
-| `packages/app/src/composer/enhance.test.ts` | unit tests for the pure helpers |
-| `packages/ui/src/i18n/en.ts` | English labels |
-
-The rewrite is requested through OpenCode's local server using
-`POST /api/experimental/generate.text`. The rewrite replaces the text of the draft while
-keeping its attachments and references. Mentions that disappear from the rewrite are
-appended so referenced files and skills remain attached.
-
-Settings and profiles are stored in the renderer's local storage under
-`opencode.prompt-enhancer.v1`. A single-profile value from the first version is migrated
-automatically.
 
 ## Install
 
-Tested against OpenCode Desktop **2.5.1**. Apply the patch to the matching source and
-build the desktop app:
+Requires OpenCode Desktop with Rune / Psychoscript GUI plugin support (tested
+against OpenCode 2.6.0).
 
-```bash
-curl -L -o opencode.tar.gz \
-  https://codeload.github.com/anomalyco/opencode/tar.gz/refs/tags/v2.5.1
-mkdir opencode && tar xzf opencode.tar.gz -C opencode --strip-components=1
-cd opencode
+1. Clone the repository into your global plugins directory:
 
-git apply /path/to/prompt-enhancer.patch
-bun install --frozen-lockfile
-OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.5.1 bun run --cwd packages/desktop build
-```
+   ```sh
+   git clone https://github.com/TheAliasAlias/opencode-prompt-enhancer.git \
+     ~/.config/opencode/plugins/opencode-prompt-enhancer
+   ```
 
-The 2.5.1 port typechecks (`bun run --cwd packages/app typecheck`) and its helper tests pass
-(`bun test src/composer/enhance.test.ts`).
+2. Add the directory's absolute path to `plugins` in
+   `~/.config/opencode/opencode.json(c)`:
 
-### Installing into an existing packaged app
+   ```jsonc
+   {
+     "plugins": ["/home/you/.config/opencode/plugins/opencode-prompt-enhancer"]
+   }
+   ```
 
-The desktop app loads its renderer from `resources/app.asar`. To update an installed
-copy without a full repackage:
+3. Open **Settings → Extensions → Plugins**, enable **Prompt Enhancer**, and
+   approve the `server-write` capability it requests to call the local server's
+   text-generation endpoint.
 
-1. Back up `resources/app.asar`.
-2. Extract the existing asar, preserving its `out/main` (local patches such as window
-   transparency live there).
-3. Replace only `out/renderer` with the `packages/desktop/out/renderer` produced by the
-   build above.
-4. Repack the directory with `@electron/asar` and replace `resources/app.asar`.
-5. Restart the app.
+The desktop app reloads plugins when the config changes; no restart is needed.
+To update, run
+`git -C ~/.config/opencode/plugins/opencode-prompt-enhancer pull`.
 
-A published application update replaces `app.asar` and removes the customization, so
-reapply the patch after an update.
+## How it works
+
+The package's GUI part is a folder with a `plugin.toml` manifest and CommonJS
+(Rune Psychoscript) source — no compile step and no Electron renderer patch:
+
+| Path | Purpose |
+|---|---|
+| `gui/plugin.toml` | Manifest: id `prompt-enhancer`, store and capability declarations |
+| `gui/init.js` | Composer pill, command, preview dialog, settings page, model picker |
+
+Profiles and preferences are stored in the plugin's global `settings` store
+(`Store.Value("settings", ...)`), so they survive restarts and are shared by
+every window.
+
+Enhancement uses the local OpenCode server's
+`POST /api/experimental/generate/text` endpoint with a model reference. The
+model's API key never reaches the window half. The latest installed Electron
+renderer patch is kept in `prompt-enhancer.patch` for reference only; it is no
+longer needed with the Rune plugin.
 
 ## Safety and privacy
 
 - The enhancer does not store API keys, tokens, or credentials.
-- It uses the OpenCode server already running for the app and the model selected in the
-  profile. Prompt text is sent to that model provider only when enhancement runs, just
-  like sending the prompt normally.
-- Profiles and preferences stay in the app's local storage. No telemetry is added.
-- Enhancer failures leave the draft unsent.
+- It uses the OpenCode server already running for the app and the model selected
+  in the profile (or the composer's current model). Prompt text is sent to that
+  model provider only when enhancement runs, just like sending the prompt
+  normally.
+- Profiles and preferences stay in the plugin store. No telemetry is added.
+- Enhancer failures leave the draft unsent and unchanged.
 
 ## Compatibility
 
-This is a patch, not a fork. It is pinned to OpenCode Desktop 2.5.1 because it changes
-renderer internals and relies on the experimental `generate.text` endpoint. A later
-upstream release may need the patch adapted.
+This is a Rune GUI plugin (`./gui-experimental` points to `gui/plugin.toml`).
+The old Electron `@opencode/plugin/gui` bundle format is no longer loaded by
+OpenCode Desktop, so the previous patch/bundle approach was replaced.
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
 
-OpenCode is © opencode and contributors and is licensed under the MIT License. This
-project is unofficial and is not affiliated with OpenCode. The upstream license is
-included in [LICENSE-OPENCODE](LICENSE-OPENCODE); see also [NOTICE](NOTICE).
+OpenCode is © opencode and contributors and is licensed under the MIT License.
+This project is unofficial and is not affiliated with OpenCode. The upstream
+license is included in [LICENSE-OPENCODE](LICENSE-OPENCODE); see also
+[NOTICE](NOTICE).

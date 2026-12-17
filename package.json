@@ -1,0 +1,32 @@
+{
+  "name": "opencode-prompt-enhancer",
+  "version": "0.2.0",
+  "description": "Unofficial prompt enhancement for OpenCode Desktop: profiles, preview, and a searchable model picker.",
+  "type": "module",
+  "exports": {
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "gui",
+    "README.md",
+    "LICENSE",
+    "LICENSE-OPENCODE",
+    "NOTICE",
+    "screenshots"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "prompt",
+    "prompt-enhancer"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TheAliasAlias/opencode-prompt-enhancer.git"
+  },
+  "homepage": "https://github.com/TheAliasAlias/opencode-prompt-enhancer#readme",
+  "bugs": {
+    "url": "https://github.com/TheAliasAlias/opencode-prompt-enhancer/issues"
+  }
+}

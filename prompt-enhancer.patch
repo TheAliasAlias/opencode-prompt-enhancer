@@ -912,7 +912,7 @@ index 00000000..ac71c888
 +  return [...parts, ...prompt.filter(isAttachment)]
 +}
 diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
-index 4e41bff8..dfeb0b0d 100644
+index 4e41bff8..bbfa94ba 100644
 --- a/packages/app/src/composer/model.ts
 +++ b/packages/app/src/composer/model.ts
 @@ -17,6 +17,7 @@ import { usePlatform } from "@/runtime/platform/platform"
@@ -932,10 +932,10 @@ index 4e41bff8..dfeb0b0d 100644
  import { isCommentItem, type AttachmentMentionPart } from "./state"
  import type { ComposerAttachment } from "./types"
  import type { PromptHistoryComment } from "./history/entry"
-@@ -39,6 +40,17 @@ import { isComposerPopoverOpen } from "./suggestions/machine"
+@@ -38,6 +39,17 @@ import { composerSubmitView } from "./machine"
+ import { isComposerPopoverOpen } from "./suggestions/machine"
  import { useAttachmentDestination } from "./attachments/destination"
  import { parseClientSlashCommand } from "./client-slash-command"
- import { composerSecrets, secretScopeKey } from "@/secrets/composer-secret-state"
 +import {
 +  activePromptEnhancerProfile,
 +  buildEnhancementPrompt,
@@ -947,18 +947,9 @@ index 4e41bff8..dfeb0b0d 100644
 +  setPromptEnhancing,
 +} from "./enhance"
 +import { showPromptEnhancePreview } from "./enhance-dialog"
+ import { composerSecrets, secretScopeKey } from "@/secrets/composer-secret-state"
  
  const NO_ATTACHMENTS: ComposerAttachment[] = []
- 
-@@ -62,7 +74,7 @@ function sameAttachments(a: readonly ComposerAttachment[], b: readonly ComposerA
- 
-     return item.type === "path"
-       ? other.type === "path" && item.path === other.path
--      : other.type === "image" && item.sourcePath === other.sourcePath
-+      : other.type === "image" && other.sourcePath === other.sourcePath
-   })
- }
- 
 @@ -114,8 +126,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
    // A path attachment's image is read through the server, which can see both local and uploaded paths.
    const pathImages = new Map<string, Promise<string | undefined>>()
