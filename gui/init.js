@@ -489,12 +489,18 @@ module.exports = plugin.defineWindow((ctx) => {
         order: 20,
         show: () => {
             const current = settings();
-            if (!busy && !current.enabled) return null;
-            const view = {
-                label: busy ? "Enhancing…" : "Enhance",
-                icon: "prompt",
-                title: "Prompt Enhancer: rewrite the draft before sending",
-            };
+            const view = current.enabled
+                ? {
+                      label: busy ? "Enhancing…" : "Enhance",
+                      icon: "prompt",
+                      title: "Prompt Enhancer: rewrite the draft before sending",
+                  }
+                : {
+                      label: "Enhance off",
+                      icon: "prompt",
+                      tone: "warning",
+                      title: "Prompt Enhancer is off — open to enable it again",
+                  };
             if (busy) view.tone = "accent";
             return view;
         },
