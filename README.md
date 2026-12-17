@@ -1,7 +1,8 @@
 # Prompt Enhancer for OpenCode Desktop
 
 An unofficial plugin that adds prompt enhancement to the OpenCode Desktop composer.
-It targets the Rune / Psychoscript GUI plugin API in OpenCode Desktop 2.6+.
+It targets the Rune / Psychoscript GUI plugin API in OpenCode Desktop 2.6+
+(tested on 2.6.0 and 2.6.1).
 
 Write a rough request, run **Enhance** from the pill above the composer or press
 `Mod+Shift+E`, and a model rewrites the draft before you send it. Preview the
@@ -13,7 +14,9 @@ model, agent context and instructions.
 ## Features
 
 - **Enhance pill** above the composer, with quick toggles for **Enhance** and
-  **Preview**, a profile picker, and **Enhance prompt** / settings actions.
+  **Preview**, a profile picker, and **Enhance prompt** / settings actions. When
+  enhancement is off the pill stays visible as **Enhance off** so you can open
+  the menu and turn it back on.
 - **Enhance draft** command in the command palette and `Mod+Shift+E` shortcut.
 - **Preview dialog** with Enhanced / Original tabs and Keep original, Cancel or
   Use enhanced actions.
@@ -32,7 +35,7 @@ model, agent context and instructions.
 ## Install
 
 Requires OpenCode Desktop with Rune / Psychoscript GUI plugin support (tested
-against OpenCode 2.6.0).
+against OpenCode 2.6.0 and 2.6.1).
 
 1. Clone the repository into your global plugins directory:
 
@@ -57,6 +60,20 @@ against OpenCode 2.6.0).
 The desktop app reloads plugins when the config changes; no restart is needed.
 To update, run
 `git -C ~/.config/opencode/plugins/opencode-prompt-enhancer pull`.
+
+## Screenshots
+
+### Settings and profiles
+
+![Prompt Enhancer settings](screenshots/settings.png)
+
+### Searchable model picker
+
+![Searching the model list](screenshots/model-search.png)
+
+### Preview before replacing the draft
+
+![Preview enhanced prompt](screenshots/preview.png)
 
 ## How it works
 
@@ -92,7 +109,9 @@ longer needed with the Rune plugin.
 
 This is a Rune GUI plugin (`./gui-experimental` points to `gui/plugin.toml`).
 The old Electron `@opencode/plugin/gui` bundle format is no longer loaded by
-OpenCode Desktop, so the previous patch/bundle approach was replaced.
+OpenCode Desktop, so the previous patch/bundle approach was replaced. The
+enhancer runs from the desktop's plugin host and uses documented Rune services
+(`Composer`, `Models`, `Store`, `Dialog`, `Popover`, `SettingsPage`).
 
 ## License
 

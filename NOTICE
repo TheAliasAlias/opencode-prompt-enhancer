@@ -1,9 +1,10 @@
-This project is an unofficial patch for OpenCode Desktop.
+This project is an unofficial plugin (and legacy patch) for OpenCode Desktop.
 
 OpenCode is © opencode and contributors and is licensed under the MIT License.
 Project: https://github.com/anomalyco/opencode
 
-The patch in this repository modifies files from OpenCode. OpenCode's MIT license is
-reproduced in LICENSE-OPENCODE.
+The legacy `prompt-enhancer.patch` file in this repository modifies files from
+OpenCode for Electron builds up to 2.5.1. The active Rune plugin in `gui/` does not
+modify OpenCode files. OpenCode's MIT license is reproduced in LICENSE-OPENCODE.
 
 This project is not affiliated with or endorsed by OpenCode.
